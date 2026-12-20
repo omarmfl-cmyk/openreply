@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "prisma generate && next build",
-    "vercel-build": "prisma generate && prisma migrate deploy && next build",
+    "vercel-build": "prisma generate && if [ \"$VERCEL_ENV\" = \"production\" ]; then prisma migrate deploy; fi && next build",
     "start": "next start",
     "lint": "eslint",
     "db:generate": "prisma generate",
@@ -46,6 +46,6 @@
     "vitest": "^4.1.5"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": "24.x"
   }
 }
