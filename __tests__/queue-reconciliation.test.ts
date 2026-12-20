@@ -2,10 +2,11 @@ import { beforeEach, afterEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   redis: { get: vi.fn(), set: vi.fn(), eval: vi.fn() },
   events: { findUnique: vi.fn(), create: vi.fn() },
+  campaigns: { count: vi.fn() },
   send: vi.fn(), reconcile: vi.fn(), attach: vi.fn(),
 }));
 vi.mock("@/lib/ops/redis", () => ({ getRedisConnection: () => mocks.redis }));
-vi.mock("@/lib/db/client", () => ({ prisma: { operationalEvent: mocks.events } }));
+vi.mock("@/lib/db/client", () => ({ prisma: { operationalEvent: mocks.events, automation: mocks.campaigns } }));
 vi.mock("@/lib/queue/client", () => ({ sendDmJob: mocks.send }));
 vi.mock("@/lib/polling/comment-reconciler", () => ({ reconcileComments: mocks.reconcile }));
 vi.mock("@/lib/automation/attach-next-reel", () => ({ attachPendingNextReels: mocks.attach }));
@@ -19,6 +20,7 @@ beforeEach(() => {
   mocks.redis.get.mockResolvedValue("new-deployment");
   mocks.redis.set.mockResolvedValue("OK");
   mocks.events.findUnique.mockResolvedValue(null);
+  mocks.campaigns.count.mockResolvedValue(1);
   mocks.events.create.mockImplementation(async ({ data }) => data);
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
@@ -78,4 +80,20 @@ it("honors the configured interval", async () => {
   vi.stubEnv("COMMENT_POLL_INTERVAL_MS", "600000");
   await processReconciliation(job);
   expect(mocks.send.mock.calls[0][2].delaySeconds).toBe(600);
+});
+
+
+it("skips idle sweeps and schedules next check in fifteen minutes", async () => {
+  mocks.campaigns.count.mockResolvedValue(0);
+  await processReconciliation(job);
+  expect(mocks.attach).not.toHaveBeenCalled();
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.send).toHaveBeenCalledWith("reconcile-comments", { bucket: 11, owner: job.owner }, expect.objectContaining({ delaySeconds: 900 }));
+});
+
+it("skips next-reel attachment when no active campaign awaits a reel", async () => {
+  mocks.campaigns.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+  await processReconciliation(job);
+  expect(mocks.attach).not.toHaveBeenCalled();
+  expect(mocks.reconcile).toHaveBeenCalledOnce();
 });

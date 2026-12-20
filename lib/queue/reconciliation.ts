@@ -49,18 +49,29 @@ export async function processReconciliation(data: ReconcileCommentsJob) {
     throw new Error("Reconciliation already in progress");
   try {
     const interval = reconciliationIntervalMs();
+    // Idle deployments need fewer database wake-ups. Active campaigns retain
+    // configured polling frequency; newly activated campaigns resume within
+    // 15 minutes without requiring an additional scheduler or webhook.
+    const idleInterval = Math.max(interval, 15 * 60_000);
     const id = `reconcile:${scope()}:${data.owner}:${data.bucket}`;
     let receipt = await prisma.operationalEvent.findUnique({ where: { id } });
     if (!receipt) {
-      await attachPendingNextReels();
-      await reconcileComments();
+      const [activeCampaigns, pendingReels] = await Promise.all([
+        prisma.automation.count({ where: { isActive: true } }),
+        prisma.automation.count({ where: { isActive: true, pendingNextReel: true } }),
+      ]);
+      if (activeCampaigns > 0) {
+        if (pendingReels > 0) await attachPendingNextReels();
+        await reconcileComments();
+      }
+      const nextInterval = activeCampaigns > 0 ? interval : idleInterval;
       const nextBucket = Math.max(data.bucket + 1, Math.floor(Date.now() / interval) + 1);
       // Persist the successor before publishing, so a send failure/redelivery
       // retries the SAME successor without repeating a successful sweep.
       receipt = await prisma.operationalEvent.create({ data: {
         id, source: "WORKER", level: "INFO",
         message: "Vercel Queue comment reconciliation completed",
-        payload: { nextBucket, nextAt: Date.now() + interval },
+        payload: { nextBucket, nextAt: Date.now() + nextInterval },
       } });
     }
     const next = receipt.payload as { nextBucket: number; nextAt: number };
